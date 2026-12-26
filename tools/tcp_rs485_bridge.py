@@ -6,7 +6,11 @@ Runs on a Pi with a USB-RS485 adapter. Connects the serial port to the
 virtual RS485 bus over TCP.
 
 Usage:
-    python3 tcp_rs485_bridge.py --serial-port /dev/ttyUSB0 --bus-host 192.168.1.x --bus-port 5000 --node-name panel
+    python3 tcp_rs485_bridge.py \\
+        --serial-port /dev/ttyUSB0 \\
+        --bus-host 192.168.1.x \\
+        --bus-port 5000 \\
+        --node-name panel
 """
 
 import argparse
@@ -14,10 +18,11 @@ import asyncio
 import os
 import sys
 import tty
-from pathlib import Path
 
 
-async def serial_reader(serial_fd: int, writer: asyncio.StreamWriter, stop_event: asyncio.Event):
+async def serial_reader(
+    serial_fd: int, writer: asyncio.StreamWriter, stop_event: asyncio.Event
+):
     """Read from serial port and forward to TCP."""
     loop = asyncio.get_running_loop()
     while not stop_event.is_set():
@@ -35,7 +40,9 @@ async def serial_reader(serial_fd: int, writer: asyncio.StreamWriter, stop_event
             break
 
 
-async def serial_writer(serial_fd: int, reader: asyncio.StreamReader, stop_event: asyncio.Event):
+async def serial_writer(
+    serial_fd: int, reader: asyncio.StreamReader, stop_event: asyncio.Event
+):
     """Read from TCP and write to serial port."""
     while not stop_event.is_set():
         try:
@@ -55,11 +62,23 @@ async def serial_writer(serial_fd: int, reader: asyncio.StreamReader, stop_event
 
 async def main():
     parser = argparse.ArgumentParser(description="TCP-RS485 Bridge for Pi")
-    parser.add_argument("--serial-port", required=True, help="Serial port (e.g., /dev/ttyUSB0)")
-    parser.add_argument("--bus-host", required=True, help="Bus server hostname/IP")
-    parser.add_argument("--bus-port", type=int, required=True, help="Bus server port")
-    parser.add_argument("--node-name", required=True, help="Node name (e.g., panel, handheld)")
-    parser.add_argument("--baudrate", type=int, default=9600, help="Serial baud rate")
+    parser.add_argument(
+        "--serial-port", required=True, help="Serial port (e.g., /dev/ttyUSB0)"
+    )
+    parser.add_argument(
+        "--bus-host", required=True, help="Bus server hostname/IP"
+    )
+    parser.add_argument(
+        "--bus-port", type=int, required=True, help="Bus server port"
+    )
+    parser.add_argument(
+        "--node-name",
+        required=True,
+        help="Node name (e.g., panel, handheld)",
+    )
+    parser.add_argument(
+        "--baudrate", type=int, default=9600, help="Serial baud rate"
+    )
     args = parser.parse_args()
 
     # Open serial port
@@ -88,7 +107,10 @@ async def main():
     stop_event = asyncio.Event()
 
     try:
-        print(f"Connecting to bus at {args.bus_host}:{args.bus_port} as {args.node_name}")
+        print(
+            f"Connecting to bus at {args.bus_host}:{args.bus_port} "
+            f"as {args.node_name}"
+        )
         reader, writer = await asyncio.open_connection(args.bus_host, args.bus_port)
         print(f"Connected to bus, registering as {args.node_name}")
 
