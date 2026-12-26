@@ -3,6 +3,10 @@
 from .aquapda import AquaPdaProtocolError, AquaPdaWebSocketClient, PdaScreen
 from .artifacts import FileArtifactStore
 from .clock import SystemMonotonicClock
+from .handheld_pda_session import (
+    HandheldDisplayMode,
+    ManagedWineHandheldSession,
+)
 from .http import ApiError, AqualinkHttpApi
 from .log_capture import LogicalSerialLogCapture
 from .power_center import PowerCenterAutomationError, WinePowerCenterController
@@ -25,9 +29,11 @@ __all__ = [
     "AquaPdaProtocolError",
     "AquaPdaWebSocketClient",
     "FileArtifactStore",
+    "HandheldDisplayMode",
     "LocalProcessRunner",
     "LogicalSerialLogCapture",
     "IsolatedAqualinkdRuntime",
+    "ManagedWineHandheldSession",
     "OutputMonitor",
     "PowerCenterAutomationError",
     "ManagedWinePowerCenterSession",

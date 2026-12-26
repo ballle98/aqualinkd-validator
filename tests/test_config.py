@@ -85,6 +85,31 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(site.power_center.observation_seconds, 0.5)
             self.assertEqual(site.power_center.startup_timeout_seconds, 45.0)
 
+    def test_loads_handheld_pda_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "aqualinkd.conf"
+            config.touch()
+            prefix = root / "wine-pda"
+            prefix.mkdir()
+            profile = root / "site.yaml"
+            profile.write_text(
+                "schema: 1\n"
+                "handheld_pda:\n"
+                "  wine_prefix: wine-pda\n"
+                "  port: COM3\n"
+                "  startup_timeout: 20s\n",
+                encoding="utf-8",
+            )
+
+            site = load_site_config(config, profile)
+
+            assert site.handheld_pda is not None
+            self.assertEqual(site.handheld_pda.wine_prefix, prefix)
+            self.assertEqual(site.handheld_pda.port, "COM3")
+            self.assertEqual(site.handheld_pda.startup_timeout_seconds, 20.0)
+            self.assertIsNone(site.handheld_pda.pda_executable)
+
     def test_explicit_site_config_must_be_valid(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

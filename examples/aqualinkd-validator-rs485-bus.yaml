@@ -1,0 +1,19 @@
+schema: 1
+
+# Shared virtual RS485 bus profile. The dotfiles
+# run-aqualinkd-rs485-bus runner renders this file with the panel and handheld
+# Wine prefixes for the current run.
+spa:
+  fill_time: 8m
+
+power_center:
+  helper: /home/USER/git/aqualinkd-validator/contrib/power-center-helper/build/pwrcntr-control.exe
+  wine_prefix: /home/USER/.wine-aqualink
+  model: "B29231 (16 Combo)"
+  port: COM3
+  startup_timeout: 30s
+
+handheld_pda:
+  wine_prefix: /home/USER/.wine-aqualink-pda
+  port: COM3
+  startup_timeout: 15s

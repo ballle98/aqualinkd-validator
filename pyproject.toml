@@ -22,6 +22,7 @@ dev = [
 
 [project.scripts]
 aqualinkd-validator = "aqualinkd_validator.cli:main"
+aqualinkd-rs485-bus = "aqualinkd_validator.rs485_bus.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -36,10 +36,20 @@ class PowerCenterSiteConfig:
 
 
 @dataclass(frozen=True)
+class HandheldPdaSiteConfig:
+    wine_prefix: Path
+    port: str
+    wine: str = "wine"
+    startup_timeout_seconds: float = 15.0
+    pda_executable: Path | None = None
+
+
+@dataclass(frozen=True)
 class SiteConfig:
     source: Path | None = None
     spa: SpaSiteConfig = SpaSiteConfig()
     power_center: PowerCenterSiteConfig | None = None
+    handheld_pda: HandheldPdaSiteConfig | None = None
 
 
 def load_site_config(
@@ -66,7 +76,11 @@ def load_site_config(
         raise SiteConfigError(f"Unable to read site config {path}: {error}") from error
     if not isinstance(raw, dict):
         raise SiteConfigError(f"{path}: root must be a mapping")
-    _only_keys(raw, {"schema", "spa", "power_center"}, str(path))
+    _only_keys(
+        raw,
+        {"schema", "spa", "power_center", "handheld_pda"},
+        str(path),
+    )
     if raw.get("schema") != 1:
         raise SiteConfigError(f"{path}: schema must be 1")
 
@@ -80,10 +94,12 @@ def load_site_config(
         else None
     )
     power_center = _power_center_config(raw.get("power_center"), path)
+    handheld_pda = _handheld_pda_config(raw.get("handheld_pda"), path)
     return SiteConfig(
         source=path,
         spa=SpaSiteConfig(fill_seconds=fill_seconds),
         power_center=power_center,
+        handheld_pda=handheld_pda,
     )
 
 
@@ -160,6 +176,63 @@ def _power_center_config(value: object, source: Path) -> PowerCenterSiteConfig |
         ),
         power_center_executable=power_center_executable,
         simio_executable=simio_executable,
+    )
+
+
+def _handheld_pda_config(
+    value: object,
+    source: Path,
+) -> HandheldPdaSiteConfig | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise SiteConfigError(f"{source}: handheld_pda must be a mapping")
+    location = f"{source}: handheld_pda"
+    _only_keys(
+        value,
+        {
+            "wine_prefix",
+            "port",
+            "wine",
+            "startup_timeout",
+            "pda_executable",
+        },
+        location,
+    )
+    missing = [
+        key for key in ("wine_prefix", "port") if key not in value
+    ]
+    if missing:
+        raise SiteConfigError(f"{location}: missing {', '.join(missing)}")
+    wine_prefix = _config_path(
+        value["wine_prefix"],
+        source,
+        f"{location}.wine_prefix",
+        file=False,
+    )
+    port = _nonempty_string(value["port"], f"{location}.port")
+    wine = _nonempty_string(value.get("wine", "wine"), f"{location}.wine")
+    pda_executable = (
+        _config_path(
+            value["pda_executable"],
+            source,
+            f"{location}.pda_executable",
+            file=True,
+        )
+        if "pda_executable" in value
+        else None
+    )
+    return HandheldPdaSiteConfig(
+        wine_prefix=wine_prefix,
+        port=port,
+        wine=wine,
+        startup_timeout_seconds=_optional_duration(
+            value,
+            "startup_timeout",
+            15.0,
+            location,
+        ),
+        pda_executable=pda_executable,
     )
 
 

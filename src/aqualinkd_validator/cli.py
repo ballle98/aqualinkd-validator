@@ -26,6 +26,7 @@ from .adapters import (
     FileArtifactStore,
     LocalProcessRunner,
     LogicalSerialLogCapture,
+    ManagedWineHandheldSession,
     ManagedWinePowerCenterSession,
     PowerCenterAutomationError,
     SupplementalSerialLogTracker,
@@ -149,7 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--terminate-grace", type=_positive_float, default=10.0)
     run.add_argument(
         "--mode",
-        choices=("live-panel", "jandy-power-center"),
+        choices=("live-panel", "jandy-power-center", "jandy-rs485-bus"),
         default="live-panel",
     )
     run.add_argument(
@@ -267,6 +268,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--pda-sleep-timeout",
         type=_positive_float,
         default=120.0,
+    )
+    run.add_argument(
+        "--handheld-contention-timeout",
+        type=_positive_float,
+        default=120.0,
+        help=(
+            "Maximum wait for handheld contention evidence after PDA.exe starts"
+        ),
     )
     run.add_argument(
         "--pda-cleanup-timeout",
@@ -574,7 +583,10 @@ def _run_configured_target(
 ) -> int:
     source_config = args.config.expanduser().resolve(strict=True)
     overrides = target.override_map()
-    if target.mode == "jandy-power-center" and target.protocol == "pda":
+    if (
+        target.mode in {"jandy-power-center", "jandy-rs485-bus"}
+        and target.protocol == "pda"
+    ):
         site_config = load_site_config(source_config, args.site_config)
         if site_config.power_center is not None:
             overrides = _pda_power_center_overrides_for_model(
@@ -642,12 +654,13 @@ def _run_process(args: argparse.Namespace) -> int:
                 f"effective configuration (found: {', '.join(active_log_filters)})"
             )
     site_config = load_site_config(source_config, args.site_config)
+    power_center_mode = args.mode in {"jandy-power-center", "jandy-rs485-bus"}
     power_center_session = (
         ManagedWinePowerCenterSession(
             site_config.power_center,
             display_mode=args.power_center_display,
         )
-        if args.mode == "jandy-power-center"
+        if power_center_mode
         and site_config.power_center is not None
         and not args.external_power_center
         else None
@@ -657,7 +670,16 @@ def _run_process(args: argparse.Namespace) -> int:
             site_config.power_center,
             session=power_center_session,
         )
-        if args.mode == "jandy-power-center" and site_config.power_center is not None
+        if power_center_mode and site_config.power_center is not None
+        else None
+    )
+    handheld_session = (
+        ManagedWineHandheldSession(
+            site_config.handheld_pda,
+            display_mode=args.power_center_display,
+        )
+        if args.mode == "jandy-rs485-bus"
+        and site_config.handheld_pda is not None
         else None
     )
 
@@ -679,6 +701,20 @@ def _run_process(args: argparse.Namespace) -> int:
             sensor,
             value,
         )
+
+    async def start_handheld() -> None:
+        if handheld_session is None:
+            raise PowerCenterAutomationError(
+                "handheld contention requires handheld_pda site configuration"
+            )
+        await asyncio.to_thread(handheld_session.start)
+        # Power on the handheld so it starts answering polls on the bus
+        await asyncio.to_thread(handheld_session.power_on)
+
+    async def stop_handheld() -> None:
+        if handheld_session is not None:
+            await asyncio.to_thread(handheld_session.close)
+
     disabled_button_numbers = read_disabled_button_numbers(source_config)
     configured_button_labels = read_button_labels(source_config)
     serial_device = validate_live_serial_device(config, args.serial_device)
@@ -763,6 +799,9 @@ def _run_process(args: argparse.Namespace) -> int:
                     force_status_home_with_aquapda=(
                         target.mode == "jandy-power-center"
                     ),
+                    handheld_contention_timeout_seconds=(
+                        args.handheld_contention_timeout
+                    ),
                 ),
                 api_base_url_override=api_base_url,
                 select_power_center_mode=(
@@ -774,6 +813,12 @@ def _run_process(args: argparse.Namespace) -> int:
                     set_power_center_temperature
                     if power_center_controller is not None
                     else None
+                ),
+                start_handheld=(
+                    start_handheld if handheld_session is not None else None
+                ),
+                stop_handheld=(
+                    stop_handheld if handheld_session is not None else None
                 ),
                 testcase=target.testcase,
                 testcases=target.testcases,
@@ -816,6 +861,8 @@ def _run_process(args: argparse.Namespace) -> int:
                 ),
             )
         finally:
+            if handheld_session is not None:
+                handheld_session.close()
             if power_center_controller is not None:
                 power_center_controller.close()
             if time_controller is not None:
@@ -1009,6 +1056,17 @@ def _run_in_artifact(
                         "port": site_config.power_center.port,
                     }
                     if site_config.power_center is not None
+                    else None
+                ),
+                "handheld_pda": (
+                    {
+                        "configured": True,
+                        "port": site_config.handheld_pda.port,
+                        "wine_prefix": str(
+                            site_config.handheld_pda.wine_prefix
+                        ),
+                    }
+                    if site_config.handheld_pda is not None
                     else None
                 ),
             }

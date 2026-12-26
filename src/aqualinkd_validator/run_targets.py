@@ -11,7 +11,7 @@ from .testcases import (
     load_testcase_document,
 )
 
-RunMode = Literal["live-panel", "jandy-power-center"]
+RunMode = Literal["live-panel", "jandy-power-center", "jandy-rs485-bus"]
 TargetKind = Literal["testcase", "suite", "composite", "python-suite"]
 ScenarioProtocol = Literal["pda", "rs"]
 
@@ -21,6 +21,7 @@ class RuntimeCaseId(StrEnum):
     PDA_TIME_SYNC = "pda-time-sync"
     AQUAPDA_TRANSPORT = "aquapda-transport"
     AQUAPDA_MENU_WALK = "aquapda-menu-walk"
+    HANDHELD_CONTENTION = "handheld-contention"
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,10 @@ RUNTIME_CASES = {
     RuntimeCaseId.AQUAPDA_MENU_WALK: RuntimeCaseDefinition(
         RuntimeCaseId.AQUAPDA_MENU_WALK,
         "AquaPDA read-only menu walk",
+    ),
+    RuntimeCaseId.HANDHELD_CONTENTION: RuntimeCaseDefinition(
+        RuntimeCaseId.HANDHELD_CONTENTION,
+        "PDA handheld contention reproduction",
     ),
 }
 
@@ -458,6 +463,22 @@ RUN_TARGETS = RunTargetRegistry(
             power_center_config_overrides=_PDA_POWER_CENTER_OVERRIDES,
             execution_role="awake",
             artifact_suffix="aquapda-power-center-menu-walk",
+        ),
+        "rs485-handheld-contention-repro": PythonTargetDefinition(
+            identifier="rs485-handheld-contention-repro",
+            description=(
+                "Reproduce PDA handheld contention with AqualinkD on a shared "
+                "virtual RS485 bus"
+            ),
+            mode="jandy-rs485-bus",
+            cases=(
+                RuntimeCaseId.INITIALIZATION,
+                RuntimeCaseId.HANDHELD_CONTENTION,
+            ),
+            config_overrides=(
+                _PDA_POWER_CENTER_OVERRIDES + (("pda_sleep_mode", "yes"),)
+            ),
+            artifact_suffix="handheld-contention",
         ),
     },
 )

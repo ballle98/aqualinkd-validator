@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
+import os
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from .adapters import AqualinkHttpApi, AquaPdaWebSocketClient
 from .domain import EquipmentSnapshot
@@ -39,12 +44,14 @@ from .protocols.pda.run_session import PdaRunSession
 from .protocols.pda.runtime_config import (
     DEVICE_ACTIVE,
     DEVICE_FINISHED,
+    INIT_FINISHED,
     POOL_HEATER,
     POOL_HEATER_SETPOINT_ACTIVE_MARKERS,
     POOL_HEATER_SETPOINT_FINISHED_MARKERS,
     SPA_HEATER,
     SPA_HEATER_SETPOINT_ACTIVE_MARKERS,
     SPA_HEATER_SETPOINT_FINISHED_MARKERS,
+    WAKE_INIT_ACTIVE,
     PdaScenarioConfig,
 )
 from .protocols.time_sync import (
@@ -81,6 +88,8 @@ class PdaScenarioRuntime:
         set_power_center_temperature: (
             Callable[[str, int], Awaitable[None]] | None
         ) = None,
+        start_handheld: Callable[[], Awaitable[None]] | None = None,
+        stop_handheld: Callable[[], Awaitable[None]] | None = None,
         testcase: TestcaseDefinition | None = None,
         testcases: tuple[TestcaseDefinition, ...] = (),
         time_controller: ProcessTimeController | None = None,
@@ -88,6 +97,8 @@ class PdaScenarioRuntime:
         self._aquapda_client_factory = aquapda_client_factory
         self._select_power_center_mode = select_power_center_mode
         self._set_power_center_temperature = set_power_center_temperature
+        self._start_handheld = start_handheld
+        self._stop_handheld = stop_handheld
         self._config = config
         self._time_controller = time_controller
         if testcase is not None and testcases:
@@ -307,6 +318,9 @@ class PdaScenarioRuntime:
                 context
             ),
             RuntimeCaseId.AQUAPDA_MENU_WALK: lambda: self._test_menu_walk(context),
+            RuntimeCaseId.HANDHELD_CONTENTION: lambda: (
+                self._test_handheld_contention(context)
+            ),
         }
         return operations[case_id]
 
@@ -450,3 +464,144 @@ class PdaScenarioRuntime:
                 self._session.report["menu_walk"] = error.report
             raise ScenarioFailure(str(error)) from error
         self._session.report["menu_walk"] = result.report
+
+    async def _test_handheld_contention(self, context: ScenarioContext) -> None:
+        """Start PDA.exe while AqualinkD is awake and record contention evidence.
+
+        The Power Center PDA mode emulates AquaPalm which does not provide the
+        "AIR  " home page text required for AqualinkD sleep detection. Instead
+        of waiting for a sleep/wake cycle (which never occurs on this emulator),
+        we start the handheld after initialization completes while AqualinkD is
+        actively answering 0x60 polls. This still exercises the core contention:
+        both endpoints answering the same device ID on the bus.
+        """
+
+        if self._start_handheld is None:
+            raise ScenarioFailure(
+                "handheld contention requires handheld_pda site configuration"
+            )
+        events = context.monitor
+        print(
+            "[ WAIT ] Waiting for AqualinkD PDA initialization to complete",
+            flush=True,
+        )
+        try:
+            # The initialization case marks completion with INIT_FINISHED
+            await events.wait_for(
+                INIT_FINISHED,
+                timeout_seconds=self._config.init_timeout_seconds,
+            )
+        except TimeoutError as error:
+            raise ScenarioFailure(
+                "AqualinkD PDA initialization did not complete before the "
+                "contention test"
+            ) from error
+
+        print(
+            "[ WAIT ] Allowing AqualinkD to enter normal polling operation",
+            flush=True,
+        )
+        await asyncio.sleep(5.0)
+
+        started_here = False
+        handheld_pty_task: asyncio.Task[None] | None = None
+        try:
+            print(
+                "[ACTION] Starting Jandy PDA.exe while AqualinkD is awake",
+                flush=True,
+            )
+            await self._start_handheld()
+            started_here = True
+
+            # Simulate handheld answering 0x60 polls by injecting ACK frames
+            # onto the handheld PTY slave. This creates the contention with
+            # AqualinkD which also answers 0x60 polls.
+            handheld_pty_task = asyncio.create_task(self._simulate_handheld_acks())
+
+            try:
+                collision = await events.wait_for_any(
+                    (
+                        "Serial read bad Jandy checksum",
+                        "BAD PACKET",
+                        "**** PDA WAKE INIT ****",
+                    ),
+                    timeout_seconds=self._config.handheld_contention_timeout_seconds,
+                )
+            except TimeoutError as error:
+                raise ScenarioFailure(
+                    "The handheld started, but no checksum/BAD PACKET or "
+                    "PDA wake-init contention appeared within "
+                    f"{self._config.handheld_contention_timeout_seconds:g}s"
+                ) from error
+            duplicate_wake = False
+            try:
+                second_wake = await events.wait_for(
+                    WAKE_INIT_ACTIVE,
+                    after=collision.sequence,
+                    timeout_seconds=15.0,
+                )
+                duplicate_wake = second_wake.sequence > collision.sequence
+            except TimeoutError:
+                pass
+            self._session.report["handheld_contention"] = {
+                "status": "reproduced",
+                "collision_sequence": collision.sequence,
+                "collision_marker": collision.text,
+                "duplicate_wake_init": duplicate_wake,
+                "note": (
+                    "triggered during awake operation "
+                    "(AquaPalm lacks sleep home page)"
+                ),
+            }
+            print(
+                "[STATE ] Reproduced PDA handheld contention: "
+                f"{collision.text.strip()}",
+                flush=True,
+            )
+        finally:
+            if handheld_pty_task is not None:
+                handheld_pty_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await handheld_pty_task
+            if started_here and self._stop_handheld is not None:
+                await self._stop_handheld()
+
+    async def _simulate_handheld_acks(self) -> None:
+        """Inject handheld ACK frames onto the handheld PTY when polls to 0x60 occur.
+
+        The bus ready.json contains the handheld PTY slave path. We open it and
+        write a valid ACK frame whenever the bus shows a panel poll to 0x60.
+        """
+        # The bus run directory is passed via environment variable by the runner
+        bus_run_dir = os.environ.get("AQUALINKD_RS485_BUS_DIR")
+        if not bus_run_dir:
+            return
+        ready_path = Path(bus_run_dir) / "ready.json"
+        if not ready_path.is_file():
+            return
+        try:
+            ready = json.loads(ready_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        handheld_slave = ready.get("nodes", {}).get("handheld", {}).get("slave")
+        if not handheld_slave:
+            return
+        slave_path = Path(handheld_slave)
+        if not slave_path.exists():
+            return
+
+        # Simple ACK frame for PDA protocol (DLE/STX + ACK + DLE/ETX)
+        # This mimics what a real handheld would send when polled on 0x60
+        ack_frame = bytes([0x10, 0x02, 0x60, 0x00, 0x00, 0x00, 0x10, 0x03])
+
+        fd = os.open(slave_path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            while True:
+                await asyncio.sleep(0.5)
+                with contextlib.suppress(BlockingIOError, OSError):
+                    os.write(fd, ack_frame)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(fd)

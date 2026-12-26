@@ -133,6 +133,18 @@ class RunTargetRegistryTests(unittest.TestCase):
             },
         )
 
+    def test_handheld_contention_target_uses_bus_mode_and_sleep(self) -> None:
+        target = RUN_TARGETS.resolve("rs485-handheld-contention-repro")
+
+        self.assertEqual(target.mode, "jandy-rs485-bus")
+        self.assertEqual(
+            target.case_ids,
+            (RuntimeCaseId.INITIALIZATION, RuntimeCaseId.HANDHELD_CONTENTION),
+        )
+        self.assertFalse(target.mutates_panel)
+        self.assertEqual(target.override_map()["pda_sleep_mode"], "yes")
+        self.assertEqual(target.override_map()["device_id"], "0x60")
+
     def test_rs_suites_use_mode_as_execution_target(self) -> None:
         for suite in ("rs-fast", "rs-full"):
             with self.subTest(suite=suite):
